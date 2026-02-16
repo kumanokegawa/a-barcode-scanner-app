@@ -1,0 +1,543 @@
+<!doctype html>
+
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>蔵書管理（ISBNバーコード）</title>
+
+  <!-- Tailwind CSS (CDN) -->
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- QuaggaJS (CDN) -->
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js" integrity="sha512-yf9jDqL7jZV+asVbnD8FQzmf4bnh1GtvZhs0Y18WMW4ZqOanrQpVQX1o0pcO5lXK8m6c9R6wqF4b7u5+WQ2q2Q==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+  <style>
+    /* カメラ表示を“小さめ”に固定 */
+    #scanner {
+      width: 100%;
+      max-width: 380px;
+      height: 220px;
+      overflow: hidden;
+      border-radius: 14px;
+      background: #0b0b0f;
+    }
+    #scanner video, #scanner canvas {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover;
+    }
+  </style>
+
+</head>
+
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <div class="max-w-6xl mx-auto p-4 md:p-8">
+    <header class="flex items-center justify-between gap-4 mb-6">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-bold tracking-tight">蔵書管理</h1>
+        <p class="text-slate-300 mt-1">バーコードからISBNを読み取り、タイトル・著者を取得して保存します（重複登録を防止）。</p>
+      </div>
+      <button id="clearAllBtn" class="hidden md:inline-flex px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium">全消去</button>
+    </header>
+
+```
+<div class="grid grid-cols-1 lg:grid-cols-[420px_1fr] gap-6 items-start">
+  <!-- 左：スキャナー（小さめ） -->
+  <section class="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold">カメラ</h2>
+      <span id="cameraStatus" class="text-xs px-2 py-1 rounded-full bg-slate-800 text-slate-200">停止中</span>
+    </div>
+
+    <div class="flex flex-wrap gap-2 mb-4">
+      <button id="startBtn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold">カメラ起動</button>
+      <button id="stopBtn" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-semibold" disabled>カメラOFF</button>
+    </div>
+
+    <div id="scanner" class="border border-slate-800"></div>
+
+    <div class="mt-4 space-y-2">
+      <div class="flex items-center justify-between">
+        <p class="text-sm text-slate-300">最後に読んだISBN</p>
+        <span id="lastISBN" class="text-sm font-mono text-slate-200">—</span>
+      </div>
+      <div id="hint" class="text-xs text-slate-400">
+        ヒント：本のバーコード（ISBN-13 / EAN-13）をカメラに映すと自動で登録します。
+      </div>
+    </div>
+
+    <div id="toast" class="mt-4 hidden">
+      <div id="toastInner" class="rounded-xl border px-3 py-2 text-sm"></div>
+    </div>
+  </section>
+
+  <!-- 右：リスト（見やすく） -->
+  <section class="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+      <div>
+        <h2 class="font-semibold">登録リスト</h2>
+        <p class="text-sm text-slate-300">最新が上に並びます。削除できます。</p>
+      </div>
+      <div class="flex gap-2">
+        <button id="exportBtn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium">JSON出力</button>
+        <label class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium cursor-pointer">
+          JSON取込
+          <input id="importInput" type="file" accept="application/json" class="hidden" />
+        </label>
+        <button id="clearAllBtn2" class="md:hidden px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium">全消去</button>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 mb-4">
+      <input id="searchInput" type="text" placeholder="検索（タイトル / 著者 / ISBN）" class="w-full bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+      <button id="refreshBtn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium">再描画</button>
+    </div>
+
+    <div id="emptyState" class="hidden text-center py-14 text-slate-400">
+      <p class="text-lg font-semibold text-slate-200">まだ登録がありません</p>
+      <p class="text-sm mt-1">左のカメラでバーコードを読み取るとここに追加されます。</p>
+    </div>
+
+    <ul id="list" class="space-y-3"></ul>
+  </section>
+</div>
+
+<footer class="mt-8 text-xs text-slate-500">
+  <p>データはこのブラウザのローカルストレージに保存されます。ISBN情報の取得は Open Library の Books API を利用します（ネット接続が必要）。</p>
+</footer>
+```
+
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ====== 設定 ======
+  const STORAGE_KEY = "my_library_isbn_items_v1";
+  const DETECT_COOLDOWN_MS = 1800; // 同じ映像で連続検出されるのを抑止
+
+  // ====== DOM ======
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const cameraStatus = document.getElementById("cameraStatus");
+  const scannerEl = document.getElementById("scanner");
+  const lastISBNEl = document.getElementById("lastISBN");
+  const listEl = document.getElementById("list");
+  const emptyStateEl = document.getElementById("emptyState");
+  const searchInput = document.getElementById("searchInput");
+  const refreshBtn = document.getElementById("refreshBtn");
+  const toast = document.getElementById("toast");
+  const toastInner = document.getElementById("toastInner");
+  const clearAllBtn = document.getElementById("clearAllBtn");
+  const clearAllBtn2 = document.getElementById("clearAllBtn2");
+  const exportBtn = document.getElementById("exportBtn");
+  const importInput = document.getElementById("importInput");
+
+  // ====== 状態 ======
+  /** @type {{isbn:string,title:string,authors:string[],createdAt:number,source?:string}[]} */
+  let items = loadItems();
+  let scanning = false;
+  let lastDetectedAt = 0;
+  let lastDetectedISBN = "";
+
+  // ====== Utility ======
+  function now() { return Date.now(); }
+
+  function showToast(message, type = "info") {
+    // type: info | success | warn | error
+    const styles = {
+      info:   "bg-slate-950/60 border-slate-800 text-slate-200",
+      success:"bg-emerald-950/40 border-emerald-700 text-emerald-200",
+      warn:   "bg-amber-950/40 border-amber-700 text-amber-200",
+      error:  "bg-rose-950/40 border-rose-700 text-rose-200",
+    };
+    toast.classList.remove("hidden");
+    toastInner.className = `rounded-xl border px-3 py-2 text-sm ${styles[type] || styles.info}`;
+    toastInner.textContent = message;
+    window.clearTimeout(showToast._t);
+    showToast._t = window.setTimeout(() => toast.classList.add("hidden"), 2200);
+  }
+
+  function loadItems() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(x => x && typeof x.isbn === "string");
+    } catch {
+      return [];
+    }
+  }
+
+  function saveItems() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  }
+
+  function normalizeISBN(isbn) {
+    // QuaggaのEAN結果は13桁が多い。念のため数字だけに。
+    const digits = String(isbn || "").replace(/[^0-9]/g, "");
+    // ISBN-10 -> 13変換はここではしない（バーコードは基本13）
+    return digits;
+  }
+
+  function isProbablyISBN13(digits) {
+    return /^97[89]\d{10}$/.test(digits);
+  }
+
+  function isDuplicate(isbnDigits) {
+    return items.some(it => it.isbn === isbnDigits);
+  }
+
+  function formatDate(ts) {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, s => ({
+      "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"
+    }[s]));
+  }
+
+  // ====== Open Library Books API ======
+  // 例: https://openlibrary.org/api/books?bibkeys=ISBN:978...&format=json&jscmd=data
+  async function fetchBookInfoByISBN(isbnDigits) {
+    const url = `https://openlibrary.org/api/books?bibkeys=${encodeURIComponent("ISBN:" + isbnDigits)}&format=json&jscmd=data`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("fetch_failed");
+    const data = await res.json();
+    const key = "ISBN:" + isbnDigits;
+    const book = data && data[key];
+
+    if (!book) {
+      // 見つからない場合は最低限の情報で登録
+      return {
+        isbn: isbnDigits,
+        title: "（タイトル不明）",
+        authors: [],
+        source: "openlibrary_not_found"
+      };
+    }
+
+    const title = book.title || "（タイトル不明）";
+    const authors = Array.isArray(book.authors) ? book.authors.map(a => a && a.name).filter(Boolean) : [];
+    return {
+      isbn: isbnDigits,
+      title,
+      authors,
+      source: "openlibrary"
+    };
+  }
+
+  // ====== Render ======
+  function getFilteredItems() {
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(it => {
+      const hay = [it.isbn, it.title, ...(it.authors || [])].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function render() {
+    const filtered = getFilteredItems();
+
+    listEl.innerHTML = "";
+    emptyStateEl.classList.toggle("hidden", filtered.length !== 0);
+
+    for (const it of filtered) {
+      const li = document.createElement("li");
+      li.className = "border border-slate-800 bg-slate-950/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3";
+
+      const authorsText = (it.authors && it.authors.length)
+        ? it.authors.join(", ")
+        : "（著者不明）";
+
+      li.innerHTML = `
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="font-semibold text-slate-100 truncate">${escapeHtml(it.title)}</h3>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-800 text-slate-200 font-mono">${escapeHtml(it.isbn)}</span>
+          </div>
+          <p class="text-sm text-slate-300 mt-1 truncate">${escapeHtml(authorsText)}</p>
+          <p class="text-xs text-slate-500 mt-2">登録: ${escapeHtml(formatDate(it.createdAt))}</p>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button data-action="copy" data-isbn="${escapeHtml(it.isbn)}" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm">ISBNコピー</button>
+          <button data-action="delete" data-isbn="${escapeHtml(it.isbn)}" class="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold">削除</button>
+        </div>
+      `;
+      listEl.appendChild(li);
+    }
+  }
+
+  // ====== CRUD ======
+  async function addByISBN(rawISBN) {
+    const isbnDigits = normalizeISBN(rawISBN);
+    lastISBNEl.textContent = isbnDigits || "—";
+
+    if (!isbnDigits) return;
+    if (!isProbablyISBN13(isbnDigits)) {
+      showToast(`ISBNっぽくないコードです: ${isbnDigits}`, "warn");
+      return;
+    }
+    if (isDuplicate(isbnDigits)) {
+      showToast("既に登録済みです（重複は追加しません）", "warn");
+      return;
+    }
+
+    showToast("書籍情報を取得中…", "info");
+
+    let info;
+    try {
+      info = await fetchBookInfoByISBN(isbnDigits);
+    } catch (e) {
+      info = { isbn: isbnDigits, title: "（取得失敗）", authors: [], source: "fetch_error" };
+      showToast("書籍情報の取得に失敗しました（ISBNのみ登録）", "error");
+    }
+
+    const item = {
+      isbn: info.isbn,
+      title: info.title,
+      authors: info.authors || [],
+      source: info.source,
+      createdAt: now()
+    };
+
+    // 最新が上
+    items.unshift(item);
+    saveItems();
+    render();
+
+    if (item.title === "（タイトル不明）" && item.authors.length === 0) {
+      showToast("登録しました（Open Libraryにデータが見つかりませんでした）", "success");
+    } else {
+      showToast("登録しました", "success");
+    }
+  }
+
+  function deleteByISBN(isbnDigits) {
+    const before = items.length;
+    items = items.filter(it => it.isbn !== isbnDigits);
+    if (items.length !== before) {
+      saveItems();
+      render();
+      showToast("削除しました", "success");
+    }
+  }
+
+  function clearAll() {
+    if (!items.length) return;
+    if (!confirm("登録データをすべて削除しますか？")) return;
+    items = [];
+    saveItems();
+    render();
+    showToast("全消去しました", "success");
+  }
+
+  // ====== Camera / Quagga ======
+  function setCameraUI(on) {
+    startBtn.disabled = on;
+    stopBtn.disabled = !on;
+    cameraStatus.textContent = on ? "起動中" : "停止中";
+    cameraStatus.className = on
+      ? "text-xs px-2 py-1 rounded-full bg-emerald-700/40 text-emerald-200"
+      : "text-xs px-2 py-1 rounded-full bg-slate-800 text-slate-200";
+  }
+
+  async function startCamera() {
+    if (scanning) return;
+
+    // Quaggaが作るDOMをクリア
+    scannerEl.innerHTML = "";
+
+    const config = {
+      inputStream: {
+        type: "LiveStream",
+        target: scannerEl,
+        constraints: {
+          facingMode: "environment",
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+      },
+      locator: {
+        patchSize: "medium",
+        halfSample: true
+      },
+      numOfWorkers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1)),
+      frequency: 10,
+      decoder: {
+        // 書籍バーコードはほぼ EAN-13
+        readers: ["ean_reader"],
+        multiple: false
+      },
+      locate: true
+    };
+
+    try {
+      await new Promise((resolve, reject) => {
+        Quagga.init(config, err => err ? reject(err) : resolve());
+      });
+    } catch (e) {
+      console.error(e);
+      showToast("カメラの起動に失敗しました（権限/HTTPS/対応ブラウザを確認）", "error");
+      setCameraUI(false);
+      scanning = false;
+      return;
+    }
+
+    Quagga.onDetected(onDetected);
+    Quagga.start();
+    scanning = true;
+    setCameraUI(true);
+    showToast("カメラを起動しました", "success");
+  }
+
+  function stopCamera() {
+    if (!scanning) return;
+    try {
+      Quagga.offDetected(onDetected);
+      Quagga.stop();
+    } catch (e) {
+      // ignore
+    }
+    scanning = false;
+    setCameraUI(false);
+    showToast("カメラを停止しました", "info");
+  }
+
+  function onDetected(result) {
+    const code = result?.codeResult?.code;
+    if (!code) return;
+
+    const isbnDigits = normalizeISBN(code);
+    const t = now();
+
+    // クールダウン（連続検出対策）
+    if (t - lastDetectedAt < DETECT_COOLDOWN_MS && isbnDigits === lastDetectedISBN) return;
+
+    lastDetectedAt = t;
+    lastDetectedISBN = isbnDigits;
+
+    // すぐ止めたい人向け：読み取り後に一旦停止
+    // stopCamera(); // ←必要ならコメント解除
+
+    addByISBN(isbnDigits);
+  }
+
+  // ====== Export / Import ======
+  function exportJSON() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      items
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "my_library_export.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importJSON(file) {
+    const text = await file.text();
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      showToast("JSONの形式が正しくありません", "error");
+      return;
+    }
+
+    const imported = Array.isArray(payload) ? payload : payload.items;
+    if (!Array.isArray(imported)) {
+      showToast("JSONからitems配列を見つけられません", "error");
+      return;
+    }
+
+    // 既存とマージ（ISBN重複は既存優先）
+    const map = new Map(items.map(it => [it.isbn, it]));
+    for (const it of imported) {
+      if (!it || typeof it.isbn !== "string") continue;
+      const isbn = normalizeISBN(it.isbn);
+      if (!isbn) continue;
+      if (map.has(isbn)) continue;
+      map.set(isbn, {
+        isbn,
+        title: String(it.title || "（タイトル不明）"),
+        authors: Array.isArray(it.authors) ? it.authors.map(String) : [],
+        createdAt: typeof it.createdAt === "number" ? it.createdAt : now(),
+        source: it.source || "import"
+      });
+    }
+
+    // createdAt降順に並べる
+    items = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+    saveItems();
+    render();
+    showToast("取り込みました", "success");
+  }
+
+  // ====== Events ======
+  startBtn.addEventListener("click", startCamera);
+  stopBtn.addEventListener("click", stopCamera);
+  refreshBtn.addEventListener("click", render);
+  searchInput.addEventListener("input", render);
+
+  listEl.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const isbn = btn.dataset.isbn;
+    if (!isbn) return;
+
+    if (action === "delete") {
+      deleteByISBN(isbn);
+    }
+    if (action === "copy") {
+      try {
+        await navigator.clipboard.writeText(isbn);
+        showToast("ISBNをコピーしました", "success");
+      } catch {
+        showToast("コピーに失敗しました", "error");
+      }
+    }
+  });
+
+  clearAllBtn.addEventListener("click", clearAll);
+  clearAllBtn2.addEventListener("click", clearAll);
+
+  exportBtn.addEventListener("click", exportJSON);
+  importInput.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await importJSON(file);
+    importInput.value = "";
+  });
+
+  // ページ離脱時にカメラ停止
+  window.addEventListener("beforeunload", () => {
+    try { if (scanning) Quagga.stop(); } catch {}
+  });
+
+  // 初期描画
+  render();
+  setCameraUI(false);
+})();
+</script>
+
+</body>
+</html>
